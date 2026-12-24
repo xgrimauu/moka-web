@@ -7,7 +7,7 @@
 With [Moka and JDK 25](https://github.com/xgrimauu/moka#quick-start), clone the release and run the example:
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/xgrimauu/moka-web.git
+git clone --branch v0.4.0 --depth 1 https://github.com/xgrimauu/moka-web.git
 cd moka-web
 moka test examples/echo
 moka run examples/echo
@@ -32,7 +32,7 @@ Create a new project and add moka-web. If you're already in an empty project dir
 ```sh
 moka new echo-api
 cd echo-api
-moka add github.com/xgrimauu/moka-web@v0.3.0
+moka add github.com/xgrimauu/moka-web@v0.4.0
 ```
 
 moka-web brings avaje-jsonb with it. Add avaje's annotation processor to your `moka.toml` so your records get adapters:
@@ -59,6 +59,6 @@ assert res.status() == 200;
 assert res instanceof Response.Json json && json.body().equals(new Main.Message("hello"));
 ```
 
-Moka 0.4.0 can drop avaje's generated adapter registration on an incremental build ([moka#10](https://github.com/xgrimauu/moka/issues/10)). If JSON fails with `No JsonAdapter` after an edit, build again with `--no-cache`.
+Use Moka 0.4.1 or newer. Moka 0.4.0 can drop avaje's generated adapter registration on an incremental build ([moka#10](https://github.com/xgrimauu/moka/issues/10)).
 
 Applications that plug in their own codec keep working through `ServerConfig.defaults(codec)` or `config.withJsonCodec(codec)`.
