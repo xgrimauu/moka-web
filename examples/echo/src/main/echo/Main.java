@@ -1,3 +1,6 @@
+package echo;
+
+import io.avaje.jsonb.Json;
 import java.io.IOException;
 import web.HttpApp;
 import web.MokaServer;
@@ -6,6 +9,7 @@ import web.Routes;
 import web.ServerConfig;
 
 public class Main {
+    @Json
     record Message(String text) {}
 
     static HttpApp app() {

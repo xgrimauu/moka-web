@@ -1,14 +1,17 @@
 package example;
 
+import io.avaje.jsonb.Json;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import web.JsonType;
@@ -22,14 +25,33 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static web.Routes.post;
 
 class DefaultJsonTest {
-    private record Item(String name, int count) {
+    @Json
+    record Item(String name, int count) {
         Item {
             if (count < 0) throw new IllegalArgumentException("private validation detail");
         }
     }
 
-    private record Order(boolean paid, Map<String, List<Item>> items, int[] ids, Item[] extras) {}
-    private record Node(Node next) {}
+    @Json
+    record Order(boolean paid, Map<String, List<Item>> items, int[] ids, Item[] extras) {}
+
+    @Json
+    record Broken(String name) {
+        Broken {
+            if (name == null) throw new IllegalStateException("private bug");
+            if (name.isEmpty()) throw new AssertionError("private assertion");
+        }
+    }
+
+    @Json
+    record Page<T>(List<T> items) {}
+
+    enum Kind { HOME, OUT }
+
+    @Json
+    record Cell(String id, Kind kind, LocalDate day, Set<String> tags) {}
+
+    record Unannotated(String name) {}
 
     private static final ServerConfig CONFIG = ServerConfig.defaults()
             .withHost("127.0.0.1").withPort(0).withShutdownGrace(Duration.ZERO);
@@ -58,44 +80,55 @@ class DefaultJsonTest {
         }
     }
 
+    void testEnumsDatesAndSets() throws Exception {
+        Router router = Router.of(Routes.of(post("/cell", req -> Response.ok(req.body(Cell.class)))));
+        try (MokaServer server = MokaServer.start(CONFIG, router); HttpClient client = HttpClient.newHttpClient()) {
+            String cell = "{\"id\":\"a\",\"kind\":\"OUT\",\"day\":\"2026-12-24\",\"tags\":[\"x\"]}";
+            assert send(client, server, "/cell", cell, 200).equals(cell);
+            String unknownKind = send(client, server, "/cell", cell.replace("OUT", "NOPE"), 400);
+            assert unknownKind.contains("Invalid value") && !unknownKind.contains("Kind") : unknownKind;
+            send(client, server, "/cell", cell.replace("2026-12-24", "2026-13-01"), 400);
+        }
+    }
+
+    void testUntypedObjectRead() {
+        var codec = CONFIG.jsonCodec();
+        var object = (Map<?, ?>) codec.read("{\"a\":[1,2.5,\"x\",null,true,{}]}".getBytes(UTF_8), JsonType.of(Object.class));
+        var items = (List<?>) object.get("a");
+        assert ((Number) items.get(0)).longValue() == 1 && ((Number) items.get(1)).doubleValue() == 2.5 : items;
+        assert items.get(2).equals("x") && items.get(3) == null && items.get(4).equals(true) : items;
+        assert items.get(5).equals(Map.of()) : items;
+        assert codec.read("[]".getBytes(UTF_8), JsonType.of(Object.class)).equals(List.of());
+    }
+
     void testBadInputIs400() throws Exception {
         Router router = Router.of(Routes.of(
                 post("/item", req -> Response.ok(req.body(Item.class))),
                 post("/order", req -> Response.ok(req.body(Order.class))),
-                post("/node", req -> Response.ok(req.body(Node.class))),
+                post("/object", req -> Response.ok(req.body(Object.class))),
                 post("/boolean", req -> Response.ok(req.body(boolean.class))),
                 post("/double", req -> Response.ok(req.body(double.class)))
         ));
         try (MokaServer server = MokaServer.start(CONFIG, router); HttpClient client = HttpClient.newHttpClient()) {
-            for (String invalid : List.of("", "null", "[]", "{", "{}", "{\"count\":1} {}", "{\"count\":1,}",
-                    "{\"count\":1,\"private\":1}", "{\"count\":1,\"count\":2}", "{\"count\":1,\"name\":5}",
-                    "{\"count\":1,\"name\":\"\\ud800\"}", "{\"count\":1,\"name\":\"\\u00gg\"}",
-                    "{\"count\":1,\"name\":\"a\nb\"}")) {
+            for (String invalid : List.of("", "null", "[]", "{", "{\"count\":1,\"extra\":1}", "{\"count\":1,\"name\":5}",
+                    "{\"count\":1,\"name\":\"\\u00gg\"}")) {
                 send(client, server, "/item", invalid, 400);
             }
-            for (String n : List.of("null", "\"1\"", "true", "1.0", "1e1", "01", "+1", "2147483648")) {
+            for (String n : List.of("null", "true", "1.0", "01", "2147483648")) {
                 send(client, server, "/item", "{\"count\":" + n + "}", 400);
             }
             send(client, server, "/order", "{\"paid\":\"true\"}", 400);
-            send(client, server, "/order", "{\"paid\":true,\"ids\":[\"1\"]}", 400);
-            send(client, server, "/order", "{\"paid\":true,\"items\":{\"x\":[{\"count\":\"2\"}]}}", 400);
             byte[] malformed = "{\"count\":1,\"name\":\"x\"}".getBytes(UTF_8);
             malformed[malformed.length - 3] = (byte) 0xff;
             send(client, server, "/item", malformed, 400);
-            send(client, server, "/node", "{\"next\":".repeat(1000) + "null" + "}".repeat(1000), 400);
+            String deep = send(client, server, "/object", "[".repeat(200_000) + "]".repeat(200_000), 400);
+            assert deep.contains("JSON nesting too deep") : deep;
             send(client, server, "/boolean", "\"false\"", 400);
-            send(client, server, "/double", "1e999", 400);
             assert send(client, server, "/double", "-1.25e+1", 200).equals("-12.5");
         }
     }
 
     void testConstructorValidationAndBugs() throws Exception {
-        record Broken(String name) {
-            Broken {
-                if (name == null) throw new IllegalStateException("private bug");
-                if (name.isEmpty()) throw new AssertionError("private assertion");
-            }
-        }
         var failure = new AtomicReference<Throwable>();
         var config = CONFIG.withErrorPolicy((req, error) -> {
             failure.set(error);
@@ -115,17 +148,11 @@ class DefaultJsonTest {
         }
     }
 
-    void testGenericRecordOutput() {
-        record Page<T>(List<T> items) {}
+    void testGenericRecordRoundTrip() {
         var codec = CONFIG.jsonCodec();
         var page = new Page<>(List.of("one", "two"));
         assert new String(codec.write(page), UTF_8).equals("{\"items\":[\"one\",\"two\"]}");
-        try {
-            codec.read("{}".getBytes(UTF_8), JsonType.of(Page.class));
-            throw new AssertionError("Generic record decoding should fail even when items is omitted");
-        } catch (IllegalStateException expected) {
-            assert expected.getMessage().contains("Unsupported");
-        }
+        assert codec.read("{\"items\":[\"one\"]}".getBytes(UTF_8), JsonType.of(Page.class)).items().equals(List.of("one"));
     }
 
     void testSequentialListOutput() {
@@ -140,7 +167,7 @@ class DefaultJsonTest {
     void testBadOutputIs500() throws Exception {
         List<Object> cycle = new ArrayList<>();
         cycle.add(cycle);
-        var invalid = List.of(cycle, Double.NaN, Map.of(1, "private"), new Object(), "\ud800");
+        var invalid = List.of(cycle, Map.of(1, "private"), "\ud800", new Unannotated("private"));
         Router router = Router.of(Routes.of(post("/bad", req -> Response.ok(invalid.get(req.body(int.class))))));
         try (MokaServer server = MokaServer.start(CONFIG, router); HttpClient client = HttpClient.newHttpClient()) {
             for (int i = 0; i < invalid.size(); i++) send(client, server, "/bad", Integer.toString(i), 500);

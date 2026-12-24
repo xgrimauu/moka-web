@@ -2,6 +2,13 @@ org = "com.xavi"
 name = "moka-web"
 java = 25
 
+[maven]
+"io.avaje:avaje-jsonb" = "3.17"
+
+# Generates JSON adapters for the @Json records in src/test.
+[processors]
+"io.avaje:avaje-jsonb-generator" = "3.17"
+
 [lint]
 unused-import = "error"
 wildcard-import = "error"

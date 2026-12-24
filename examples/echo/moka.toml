@@ -1,6 +1,11 @@
 org = "com.example"
 name = "echo"
 java = 25
+main = "echo.Main"
 
 [dependencies]
 moka-web = "../.."
+
+# Generates the JSON adapters for @Json records at compile time.
+[processors]
+"io.avaje:avaje-jsonb-generator" = "3.17"

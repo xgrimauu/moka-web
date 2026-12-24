@@ -39,7 +39,7 @@ public record ServerConfig(
     }
 
     public static ServerConfig defaults() {
-        return defaults(DefaultJsonCodec.INSTANCE);
+        return defaults(AvajeJsonCodec.INSTANCE);
     }
 
     public static ServerConfig defaults(JsonCodec jsonCodec) {
