@@ -1,8 +1,10 @@
 package web;
 
+import java.util.Map;
 import java.util.Set;
 
 import static web.Routes.get;
+import static web.Routes.head;
 import static web.Routes.post;
 
 class RouterTest {
@@ -26,7 +28,41 @@ class RouterTest {
         // Wrong method on static route must return 405, never fall through to /{jobId}.
         Router.Match wrongMethod = router.match(HttpMethod.POST, "/internal/jobs/health");
         assert wrongMethod instanceof Router.Match.MethodNotAllowed;
-        assert ((Router.Match.MethodNotAllowed) wrongMethod).allowedMethods().equals(Set.of(HttpMethod.GET));
+        assert ((Router.Match.MethodNotAllowed) wrongMethod).allowedMethods()
+                .equals(Set.of(HttpMethod.GET, HttpMethod.HEAD));
+    }
+
+    void testHeadFallsBackToGetRouteUnlessHeadRouteExists() {
+        Route page = get("/page", request -> Response.ok());
+        Route item = get("/items/{id}", request -> Response.ok());
+        Route explicitHead = head("/status", request -> Response.ok());
+        Router router = Router.of(Routes.of(
+                page,
+                item,
+                get("/status", request -> Response.ok()),
+                explicitHead,
+                post("/submit", request -> Response.ok())
+        ));
+
+        Router.Match staticMatch = router.match(HttpMethod.HEAD, "/page");
+        assert staticMatch instanceof Router.Match.Matched matched && matched.route().equals(page);
+
+        Router.Match paramMatch = router.match(HttpMethod.HEAD, "/items/42");
+        assert paramMatch instanceof Router.Match.Matched matched
+                && matched.route().equals(item)
+                && matched.routePattern().equals("/items/{id}")
+                && matched.pathParams().equals(Map.of("id", "42"));
+
+        Router.Match headMatch = router.match(HttpMethod.HEAD, "/status");
+        assert headMatch instanceof Router.Match.Matched matched && matched.route().equals(explicitHead);
+
+        Router.Match getOnly = router.match(HttpMethod.DELETE, "/items/42");
+        assert getOnly instanceof Router.Match.MethodNotAllowed(Set<HttpMethod> allowed)
+                && allowed.equals(Set.of(HttpMethod.GET, HttpMethod.HEAD));
+
+        Router.Match postOnly = router.match(HttpMethod.HEAD, "/submit");
+        assert postOnly instanceof Router.Match.MethodNotAllowed(Set<HttpMethod> allowed)
+                && allowed.equals(Set.of(HttpMethod.POST));
     }
 
     void testMultiSegmentParamsTrailingSlashAndRawDecoding() {
