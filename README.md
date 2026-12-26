@@ -19,7 +19,7 @@ In another terminal, expect `200 OK` and `{"text":"hello"}`:
 curl -i -H 'Content-Type: application/json' -d '{"text":"hello"}' http://127.0.0.1:8097/echo
 ```
 
-The example's [moka.toml](examples/echo/moka.toml) points to this checkout. `ServerConfig.defaults()` encodes and decodes JSON with [avaje-jsonb](https://avaje.io/jsonb/). Its annotation processor generates an adapter for every `@Json` record at compile time, so nothing scans the classpath or inspects records at runtime. Use `ServerConfig.defaults(codec)` to plug in another mapper.
+The example's [moka.toml](examples/echo/moka.toml) points to this checkout. `ServerConfig.defaults()` encodes and decodes JSON with [avaje-jsonb](https://avaje.io/jsonb/). Its annotation processor generates an adapter for every `@Json` record at compile time, so nothing scans the classpath or inspects records at runtime. Use `ServerConfig.defaults(codec)` to plug in another mapper. Compression is off by default: `config.withGzip(1024)` makes the server gzip JSON and text response bodies of at least 1024 bytes when the request's `Accept-Encoding` allows gzip, while `handle` keeps returning the uncompressed record.
 
 Records, enums, `java.time` types, `UUID`, arrays, `List`, `Set` and `Map<String,T>` work out of the box, and `JsonType.of(Object.class)` reads any JSON value into maps, lists and scalars. Unknown fields, `null` for a primitive, malformed JSON and nesting deeper than the thread stack return 400. Missing reference fields arrive as `null`; validate them in the record constructor, where an `IllegalArgumentException` also returns 400. Writing a record without `@Json` fails with 500.
 
