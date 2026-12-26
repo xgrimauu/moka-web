@@ -381,8 +381,12 @@ class MokaServerIntegrationTest {
                 .withShutdownGrace(shutdownGrace);
         return MokaServer.start(config, Router.of(Routes.of(get("/sleep", request -> {
             handlerStarted.countDown();
-            Thread.sleep(sleepMillis);
-            return Response.text(200, "slept " + sleepMillis + " ms");
+            try {
+                Thread.sleep(sleepMillis);
+                return Response.text(200, "slept " + sleepMillis + " ms");
+            } catch (InterruptedException interrupted) {
+                return Response.text(503, "interrupted");
+            }
         }))));
     }
 
