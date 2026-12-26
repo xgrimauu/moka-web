@@ -262,6 +262,9 @@ class MokaServerIntegrationTest {
         Router router = Router.of(Routes.of(
                 get("/page", request -> Response.text(200, "hello")
                         .withHeader("X-Method", request.method().name()))
+                        .with((request, next) -> next.handle(request).withHeader("X-Route", "yes")),
+                get("/missing", request -> Response.okOrNotFound(Optional.empty())),
+                get("/empty", request -> Response.noContent())
         ));
 
         ServerConfig config = ServerConfig.defaults()
@@ -281,7 +284,20 @@ class MokaServerIntegrationTest {
             assert headResponse.startsWith("http/1.1 200");
             assert headResponse.contains("\r\ncontent-length: 5\r\n");
             assert headResponse.contains("\r\nx-method: head\r\n");
+            assert headResponse.contains("\r\nx-route: yes\r\n");
             assert !headResponse.contains("transfer-encoding");
+
+            out.write("HEAD /missing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String emptyNotFound = readHeaderBlock(in).toLowerCase(Locale.ROOT);
+            assert emptyNotFound.startsWith("http/1.1 404");
+            assert emptyNotFound.contains("\r\ncontent-length: 0\r\n");
+
+            out.write("HEAD /empty HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String noContent = readHeaderBlock(in).toLowerCase(Locale.ROOT);
+            assert noContent.startsWith("http/1.1 204");
+            assert !noContent.contains("content-length");
 
             out.write("GET /page HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
                     .getBytes(StandardCharsets.US_ASCII));
