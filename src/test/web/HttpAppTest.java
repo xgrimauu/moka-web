@@ -144,7 +144,7 @@ class HttpAppTest {
         // 6. 405 Method Not Allowed with Allow header.
         Response wrongMethod = app.handle(Request.delete("/health"));
         assert wrongMethod.status() == 405;
-        assert wrongMethod.headers().first("Allow").equals(Optional.of("GET"));
+        assert wrongMethod.headers().first("Allow").equals(Optional.of("GET, HEAD"));
     }
 
     void testCustomErrorPolicyReturningNullPreservesDefaults() {

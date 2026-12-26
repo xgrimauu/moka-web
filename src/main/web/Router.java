@@ -90,9 +90,9 @@ public final class Router {
     Match matchNormalized(HttpMethod method, String normalizedPath) {
         EnumMap<HttpMethod, Route> staticMethods = staticRoutes.get(normalizedPath);
         if (staticMethods != null) {
-            Route exactRoute = staticMethods.get(method);
-            return exactRoute != null
-                    ? new Match.Matched(exactRoute, normalizedPath, Map.of())
+            Route staticRoute = routeFor(staticMethods, method);
+            return staticRoute != null
+                    ? new Match.Matched(staticRoute, normalizedPath, Map.of())
                     : methodNotAllowed(staticMethods);
         }
         if (!hasDynamicRoutes) {
@@ -104,7 +104,7 @@ public final class Router {
         if (matchedNode == null || matchedNode.methods.isEmpty()) {
             return NOT_FOUND;
         }
-        Route dynamicRoute = matchedNode.methods.get(method);
+        Route dynamicRoute = routeFor(matchedNode.methods, method);
         if (dynamicRoute == null) {
             return methodNotAllowed(matchedNode.methods);
         }
@@ -134,8 +134,17 @@ public final class Router {
         }
     }
 
+    private static Route routeFor(EnumMap<HttpMethod, Route> methods, HttpMethod method) {
+        Route route = methods.get(method);
+        return route == null && method == HttpMethod.HEAD ? methods.get(HttpMethod.GET) : route;
+    }
+
     private static Match methodNotAllowed(EnumMap<HttpMethod, Route> methods) {
-        return new Match.MethodNotAllowed(Collections.unmodifiableSet(EnumSet.copyOf(methods.keySet())));
+        EnumSet<HttpMethod> allowedMethods = EnumSet.copyOf(methods.keySet());
+        if (allowedMethods.contains(HttpMethod.GET)) {
+            allowedMethods.add(HttpMethod.HEAD);
+        }
+        return new Match.MethodNotAllowed(Collections.unmodifiableSet(allowedMethods));
     }
 
     private static TrieNode matchNode(
