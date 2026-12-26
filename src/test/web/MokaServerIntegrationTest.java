@@ -1,9 +1,7 @@
 package web;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.PrintStream;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -109,16 +107,7 @@ class MokaServerIntegrationTest {
                 .statusCode();
     }
 
-    private static int occurrences(ByteArrayOutputStream captured, String text) {
-        String output = captured.toString(StandardCharsets.UTF_8);
-        int count = 0;
-        for (int index = output.indexOf(text); index >= 0; index = output.indexOf(text, index + text.length())) {
-            count++;
-        }
-        return count;
-    }
-
-    void testUnwritableBodyIs500OnTheSocketAndInMemoryAndIsEncodedOnce() throws Exception {
+    void testUnwritableBodyIs500OnTheSocketAndIsEncodedOnce() throws Exception {
         Router router = Router.of(Routes.of(
                 get("/item", request -> Response.ok(new EchoItem("one"))),
                 get("/unwritable", request -> Response.ok(new UnserializableError("primary")))
@@ -136,9 +125,11 @@ class MokaServerIntegrationTest {
             assert getStatus(client, server, "/item") == 200;
             assert codec.writes.get() == 1;
 
-            assert getStatus(client, server, "/unwritable") == 500;
+            String printed = CapturedStderr.during(() -> {
+                assert getStatus(client, server, "/unwritable") == 500;
+            });
             assert codec.writes.get() == 2;
-            assert app.handle(Request.get("/unwritable")).status() == 500;
+            assert CapturedStderr.occurrences(printed, "CodecException: Unsupported test type") == 1 : printed;
         }
     }
 
@@ -160,30 +151,56 @@ class MokaServerIntegrationTest {
             throw new IllegalArgumentException("policy-failure-marker");
         };
 
-        PrintStream originalErr = System.err;
-        ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
         try (MokaServer server = MokaServer.start(config, router);
              HttpClient client = HttpClient.newHttpClient()) {
-            assert getStatus(client, server, "/bad") == 400;
-            assert HttpApp.of(config, router).handle(Request.get("/bad")).status() == 400;
-            assert captured.size() == 0;
+            String printedForClientErrors = CapturedStderr.during(() -> {
+                assert getStatus(client, server, "/bad") == 400;
+                assert HttpApp.of(config, router).handle(Request.get("/bad")).status() == 400;
+            });
+            assert printedForClientErrors.isEmpty() : printedForClientErrors;
 
-            assert getStatus(client, server, "/boom") == 500;
-            assert occurrences(captured, "IllegalStateException: handler-failure-marker") == 1;
+            String printedOnSocket = CapturedStderr.during(() -> {
+                assert getStatus(client, server, "/boom") == 500;
+                assert getStatus(client, server, "/unwritable") == 500;
+            });
+            assert CapturedStderr.occurrences(printedOnSocket, "IllegalStateException: handler-failure-marker") == 1
+                    : printedOnSocket;
+            assert CapturedStderr.occurrences(printedOnSocket, "CodecException: Unsupported test type") == 1
+                    : printedOnSocket;
 
-            assert getStatus(client, server, "/unwritable") == 500;
-            assert occurrences(captured, "CodecException: Unsupported test type") == 1;
+            String printedInMemory = CapturedStderr.during(() -> {
+                assert HttpApp.of(config, router).handle(Request.get("/boom")).status() == 500;
+                assert HttpApp.of(config.withErrorPolicy(throwingPolicy), router)
+                        .handle(Request.get("/bad")).status() == 500;
+            });
+            assert CapturedStderr.occurrences(printedInMemory, "IllegalStateException: handler-failure-marker") == 1
+                    : printedInMemory;
+            assert CapturedStderr.occurrences(printedInMemory, "BadRequestException: bad-request-marker") == 1
+                    : printedInMemory;
+            assert CapturedStderr.occurrences(printedInMemory, "IllegalArgumentException: policy-failure-marker") == 1
+                    : printedInMemory;
+        }
+    }
 
-            assert HttpApp.of(config, router).handle(Request.get("/boom")).status() == 500;
-            assert occurrences(captured, "IllegalStateException: handler-failure-marker") == 2;
+    void testClientDroppingMidUploadPrintsNothing() throws Exception {
+        Router router = Router.of(Routes.of(post("/upload", request -> Response.ok(request.bodyText()))));
+        ServerConfig config = ServerConfig.defaults(new TestJsonCodec())
+                .withHost("127.0.0.1")
+                .withPort(0)
+                .withShutdownGrace(Duration.ofSeconds(1));
 
-            assert HttpApp.of(config.withErrorPolicy(throwingPolicy), router)
-                    .handle(Request.get("/bad")).status() == 500;
-            assert occurrences(captured, "BadRequestException: bad-request-marker") == 1;
-            assert occurrences(captured, "IllegalArgumentException: policy-failure-marker") == 1;
-        } finally {
-            System.setErr(originalErr);
+        try (MokaServer server = MokaServer.start(config, router)) {
+            String printed = CapturedStderr.during(() -> {
+                try (Socket socket = new Socket("127.0.0.1", server.port())) {
+                    OutputStream out = socket.getOutputStream();
+                    out.write("POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 30\r\n\r\n12345678"
+                            .getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    socket.shutdownOutput();
+                    socket.getInputStream().readAllBytes();
+                }
+            });
+            assert printed.isEmpty() : printed;
         }
     }
 
@@ -383,11 +400,14 @@ class MokaServerIntegrationTest {
             URI base = URI.create("http://127.0.0.1:" + server.port());
 
             // Fallback serialization error must return status 500 matching the 500 JSON payload.
-            HttpResponse<String> failedFallback = client.send(
-                    HttpRequest.newBuilder(base.resolve("/bad-serialize")).GET().build(),
-                    HttpResponse.BodyHandlers.ofString());
-            assert failedFallback.statusCode() == 500;
-            assert failedFallback.body().contains("\"status\":500");
+            String printed = CapturedStderr.during(() -> {
+                HttpResponse<String> failedFallback = client.send(
+                        HttpRequest.newBuilder(base.resolve("/bad-serialize")).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assert failedFallback.statusCode() == 500;
+                assert failedFallback.body().contains("\"status\":500");
+            });
+            assert CapturedStderr.occurrences(printed, "CodecException: Unsupported test type") == 1 : printed;
 
             // Custom policy returning null still preserves 413 for oversized payloads.
             HttpResponse<String> tooLarge = client.send(

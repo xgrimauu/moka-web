@@ -150,7 +150,7 @@ class HttpAppTest {
         assert wrongMethod.headers().first("Allow").equals(Optional.of("GET"));
     }
 
-    void testCustomErrorPolicyReturningNullPreservesDefaults() {
+    void testCustomErrorPolicyReturningNullPreservesDefaults() throws Exception {
         ErrorPolicy custom = (request, error) -> switch (error) {
             case InsufficientCreditsException credits ->
                     Response.problem(402, "Payment Required", credits.getMessage());
@@ -177,10 +177,13 @@ class HttpAppTest {
         assert app.handle(Request.get("/credits")).status() == 402;
         assert app.handle(Request.get("/too-large")).status() == 413;
         assert app.handle(Request.get("/bad")).status() == 400;
-        assert app.handle(Request.get("/boom")).status() == 500;
+        String printed = CapturedStderr.during(() -> {
+            assert app.handle(Request.get("/boom")).status() == 500;
+        });
+        assert CapturedStderr.occurrences(printed, "IllegalStateException: Unexpected") == 1 : printed;
     }
 
-    void testHandleAnswersTheServerStatusWhenTheCodecCannotWriteTheBody() {
+    void testHandleAnswersTheServerStatusWhenTheCodecCannotWriteTheBody() throws Exception {
         List<String> written = List.of("a", "b");
         Router router = Router.of(Routes.of(
                 get("/unwritable", request -> Response.ok(new WithoutJsonAdapter("x"))),
@@ -189,11 +192,19 @@ class HttpAppTest {
         ErrorPolicy unavailable = (request, error) ->
                 Response.problem(503, "Service Unavailable", error.getClass().getSimpleName());
 
-        assert HttpApp.of(ServerConfig.defaults(), router).handle(Request.get("/unwritable")).status() == 500;
-        assert HttpApp.of(ServerConfig.defaults().withErrorPolicy(unavailable), router)
-                .handle(Request.get("/unwritable")).status() == 503;
-        assert HttpApp.of(ServerConfig.defaults().withJsonCodec(null), router)
-                .handle(Request.get("/written")).status() == 500;
+        String printed = CapturedStderr.during(() -> {
+            assert HttpApp.of(ServerConfig.defaults(), router).handle(Request.get("/unwritable")).status() == 500;
+            Response mapped = HttpApp.of(ServerConfig.defaults().withErrorPolicy(unavailable), router)
+                    .handle(Request.get("/unwritable"));
+            assert mapped.status() == 503;
+            assert mapped instanceof Response.Json json
+                    && json.body() instanceof Response.ErrorBody problem
+                    && problem.detail().equals("CodecException");
+            assert HttpApp.of(ServerConfig.defaults().withJsonCodec(null), router)
+                    .handle(Request.get("/written")).status() == 500;
+        });
+        assert CapturedStderr.occurrences(printed, "CodecException: Cannot encode value") == 2 : printed;
+        assert CapturedStderr.occurrences(printed, "IllegalStateException: ServerConfig has no JsonCodec") == 1 : printed;
 
         Response success = HttpApp.of(ServerConfig.defaults(), router).handle(Request.get("/written"));
         assert success.status() == 200;

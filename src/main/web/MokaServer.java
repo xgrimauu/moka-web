@@ -107,7 +107,7 @@ public final class MokaServer implements AutoCloseable {
                 byte[] bodyBytes = readBoundedBody(exchange, requestHeaders, app.config().maxBodyBytes());
                 encoded = app.respond(Request.fromExchange(
                         method, rawPath, queryParams, requestHeaders, bodyBytes, app.config().jsonCodec()));
-            } catch (Throwable intakeError) {
+            } catch (RuntimeException | Error intakeError) {
                 Request partialRequest = Request.fromExchange(
                         method, rawPath, Map.of(), requestHeaders, Request.EMPTY_BYTES, null);
                 encoded = app.respondToError(partialRequest, intakeError);
