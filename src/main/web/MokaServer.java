@@ -138,38 +138,36 @@ public final class MokaServer implements AutoCloseable {
         Response response = encoded.response();
         byte[] payloadBytes;
         String contentType;
-        boolean textLike;
 
         switch (response) {
             case Response.Empty empty -> {
                 payloadBytes = null;
                 contentType = null;
-                textLike = false;
             }
             case Response.Bytes bytesResponse -> {
                 payloadBytes = bytesResponse.internalBytes();
                 contentType = bytesResponse.contentType();
-                textLike = isTextMediaType(contentType);
             }
             case Response.Text textResponse -> {
                 payloadBytes = textResponse.body().getBytes(StandardCharsets.UTF_8);
                 contentType = textResponse.contentType();
-                textLike = true;
             }
             case Response.Json json -> {
                 payloadBytes = encoded.jsonBytes();
                 contentType = Response.JSON_CONTENT_TYPE;
-                textLike = true;
             }
         }
 
         Headers headers = response.headers();
         OptionalInt gzipMinBytes = app.config().gzipMinBytes();
-        if (textLike
-                && gzipMinBytes.isPresent()
+        if (gzipMinBytes.isPresent()
+                && payloadBytes != null
                 && payloadBytes.length >= gzipMinBytes.getAsInt()
-                && !headers.contains("Content-Encoding")) {
-            headers = headers.add("Vary", "Accept-Encoding");
+                && !headers.contains("Content-Encoding")
+                && isTextMediaType(headers.first("Content-Type").orElse(contentType))) {
+            if (!variesOnAcceptEncoding(headers)) {
+                headers = headers.add("Vary", "Accept-Encoding");
+            }
             if (acceptsGzip(exchange.getRequestHeaders().getOrDefault("Accept-Encoding", List.of()))) {
                 payloadBytes = gzip(payloadBytes);
                 headers = headers.with("Content-Encoding", "gzip");
@@ -184,10 +182,22 @@ public final class MokaServer implements AutoCloseable {
         return mediaType.startsWith("text/") || mediaType.equals("application/json") || mediaType.endsWith("+json");
     }
 
+    private static boolean variesOnAcceptEncoding(Headers headers) {
+        for (String headerValue : headers.values("Vary")) {
+            for (String fieldName : headerValue.split(",", -1)) {
+                String trimmed = fieldName.trim();
+                if (trimmed.equals("*") || trimmed.equalsIgnoreCase("Accept-Encoding")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean acceptsGzip(List<String> acceptEncodingValues) {
         for (String headerValue : acceptEncodingValues) {
-            for (String coding : headerValue.split(",")) {
-                String[] nameAndParameters = coding.split(";");
+            for (String coding : headerValue.split(",", -1)) {
+                String[] nameAndParameters = coding.split(";", -1);
                 if (nameAndParameters[0].trim().equalsIgnoreCase("gzip")) {
                     for (int index = 1; index < nameAndParameters.length; index++) {
                         if (ZERO_QUALITY.matcher(nameAndParameters[index].trim()).matches()) {
