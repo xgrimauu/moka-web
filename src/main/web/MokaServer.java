@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MokaServer implements AutoCloseable {
@@ -75,11 +76,19 @@ public final class MokaServer implements AutoCloseable {
         if (!stopped.compareAndSet(false, true)) {
             return;
         }
-        int graceSeconds = (int) Math.min(Integer.MAX_VALUE, app.config().shutdownGrace().toSeconds());
+        requestExecutor.shutdown();
+        boolean callerInterrupted;
         try {
-            httpServer.stop(graceSeconds);
-        } finally {
-            requestExecutor.close();
+            requestExecutor.awaitTermination(
+                    TimeUnit.NANOSECONDS.convert(app.config().shutdownGrace()), TimeUnit.NANOSECONDS);
+            callerInterrupted = Thread.interrupted();
+        } catch (InterruptedException interrupted) {
+            callerInterrupted = true;
+        }
+        httpServer.stop(0);
+        requestExecutor.shutdownNow();
+        if (callerInterrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 

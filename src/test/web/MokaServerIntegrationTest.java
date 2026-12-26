@@ -1,5 +1,6 @@
 package web;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -13,9 +14,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static web.Routes.get;
 import static web.Routes.head;
@@ -97,8 +102,7 @@ class MokaServerIntegrationTest {
         ServerConfig config = ServerConfig.defaults()
                 .withJsonCodec(null)
                 .withHost("127.0.0.1")
-                .withPort(0)
-                .withShutdownGrace(Duration.ofSeconds(1));
+                .withPort(0);
 
         try (MokaServer server = MokaServer.start(config, router);
              HttpClient client = HttpClient.newHttpClient()) {
@@ -158,8 +162,7 @@ class MokaServerIntegrationTest {
         ServerConfig config = ServerConfig.defaults(new TestJsonCodec())
                 .withHost("127.0.0.1")
                 .withPort(0)
-                .withMaxBodyBytes(64)
-                .withShutdownGrace(Duration.ofSeconds(1));
+                .withMaxBodyBytes(64);
 
         try (MokaServer server = MokaServer.start(config, router);
              HttpClient client = HttpClient.newHttpClient()) {
@@ -333,8 +336,7 @@ class MokaServerIntegrationTest {
                 .withHost("127.0.0.1")
                 .withPort(0)
                 .withMaxBodyBytes(32)
-                .withErrorPolicy(failingFallbackPolicy)
-                .withShutdownGrace(Duration.ofSeconds(1));
+                .withErrorPolicy(failingFallbackPolicy);
 
         try (MokaServer server = MokaServer.start(config, router);
              HttpClient client = HttpClient.newHttpClient()) {
@@ -356,5 +358,106 @@ class MokaServerIntegrationTest {
                     HttpResponse.BodyHandlers.ofString());
             assert tooLarge.statusCode() == 413;
         }
+    }
+
+    void testStopReturnsAtOnceAfterAnsweredRequests() throws Exception {
+        MokaServer keptAlive = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 0, new CountDownLatch(1));
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            assert client.send(sleepRequest(keptAlive), HttpResponse.BodyHandlers.ofString()).statusCode() == 200;
+            assert millisToStop(keptAlive) < 1000;
+        }
+
+        MokaServer clientGone = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 0, new CountDownLatch(1));
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            assert client.send(sleepRequest(clientGone), HttpResponse.BodyHandlers.ofString()).statusCode() == 200;
+        }
+        assert millisToStop(clientGone) < 1000;
+    }
+
+    void testStopLetsARunningRequestFinish() throws Exception {
+        CountDownLatch handlerStarted = new CountDownLatch(1);
+        MokaServer server = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 300, handlerStarted);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            CompletableFuture<HttpResponse<String>> running =
+                    client.sendAsync(sleepRequest(server), HttpResponse.BodyHandlers.ofString());
+            assert handlerStarted.await(5, TimeUnit.SECONDS);
+
+            assert millisToStop(server) < 3000;
+            HttpResponse<String> response = running.join();
+            assert response.statusCode() == 200;
+            assert response.body().equals("slept 300 ms");
+        }
+    }
+
+    void testStopClosesARequestThatOutlivesTheGrace() throws Exception {
+        CountDownLatch handlerStarted = new CountDownLatch(1);
+        MokaServer server = startSleepingServer(Duration.ofMillis(200), 3000, handlerStarted);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            CompletableFuture<HttpResponse<String>> running =
+                    client.sendAsync(sleepRequest(server), HttpResponse.BodyHandlers.ofString());
+            assert handlerStarted.await(5, TimeUnit.SECONDS);
+
+            long stopMillis = millisToStop(server);
+            assert stopMillis >= 200 && stopMillis < 1500;
+            try {
+                running.join();
+                assert false : "a request cut off by stop() must not get a response";
+            } catch (CompletionException expected) {
+                assert expected.getCause() instanceof IOException;
+            }
+        }
+    }
+
+    void testStopKeepsTheCallersInterrupt() throws Exception {
+        MokaServer idle = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 0, new CountDownLatch(1));
+        Thread.currentThread().interrupt();
+        idle.stop();
+        assert Thread.interrupted();
+
+        CountDownLatch handlerStarted = new CountDownLatch(1);
+        MokaServer busy = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 3000, handlerStarted);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            client.sendAsync(sleepRequest(busy), HttpResponse.BodyHandlers.ofString());
+            assert handlerStarted.await(5, TimeUnit.SECONDS);
+            Thread stopper = Thread.currentThread();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException ignored) {
+                }
+                stopper.interrupt();
+            });
+
+            long stopMillis = millisToStop(busy);
+            assert Thread.interrupted();
+            assert stopMillis < 1500;
+        }
+    }
+
+    private static MokaServer startSleepingServer(Duration shutdownGrace, long sleepMillis, CountDownLatch handlerStarted)
+            throws Exception {
+        ServerConfig config = ServerConfig.defaults()
+                .withHost("127.0.0.1")
+                .withPort(0)
+                .withShutdownGrace(shutdownGrace);
+        return MokaServer.start(config, Router.of(Routes.of(get("/sleep", request -> {
+            handlerStarted.countDown();
+            try {
+                Thread.sleep(sleepMillis);
+                return Response.text(200, "slept " + sleepMillis + " ms");
+            } catch (InterruptedException interrupted) {
+                return Response.text(503, "interrupted");
+            }
+        }))));
+    }
+
+    private static HttpRequest sleepRequest(MokaServer server) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/sleep")).build();
+    }
+
+    private static long millisToStop(MokaServer server) {
+        long startNanos = System.nanoTime();
+        server.stop();
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     }
 }
