@@ -11,7 +11,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -21,7 +20,6 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 import static web.Routes.get;
-import static web.Routes.head;
 
 class MokaServerGzipTest {
 
@@ -32,7 +30,6 @@ class MokaServerGzipTest {
 
     private static final Router ROUTER = Router.of(Routes.of(
             get("/large", request -> Response.ok(LARGE_LIST)),
-            head("/large", request -> Response.ok(LARGE_LIST)),
             get("/small", request -> Response.ok(List.of("a"))),
             get("/pre-encoded", request -> Response.bytes(200, "application/json", PRE_GZIPPED)
                     .withHeader("Content-Encoding", "gzip")),
@@ -61,8 +58,7 @@ class MokaServerGzipTest {
     private static ServerConfig config() {
         return ServerConfig.defaults(new MokaServerIntegrationTest.TestJsonCodec())
                 .withHost("127.0.0.1")
-                .withPort(0)
-                .withShutdownGrace(Duration.ZERO);
+                .withPort(0);
     }
 
     private static byte[] gzip(byte[] bytes) {
