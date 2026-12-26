@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import web.CapturedStderr;
 import web.JsonType;
 import web.MokaServer;
 import web.Response;
@@ -140,10 +141,14 @@ class DefaultJsonTest {
         try (MokaServer server = MokaServer.start(config, router); HttpClient client = HttpClient.newHttpClient()) {
             String body = send(client, server, "/item", "{\"count\":-1}", 400);
             assert body.contains("Invalid JSON request body: Invalid value") : body;
-            send(client, server, "/broken", "{}", 500);
-            assert failure.get() instanceof IllegalStateException : failure.get();
-            send(client, server, "/broken", "{\"name\":\"\"}", 500);
-            assert failure.get() instanceof AssertionError : failure.get();
+            String printed = CapturedStderr.during(() -> {
+                send(client, server, "/broken", "{}", 500);
+                assert failure.get() instanceof IllegalStateException : failure.get();
+                send(client, server, "/broken", "{\"name\":\"\"}", 500);
+                assert failure.get() instanceof AssertionError : failure.get();
+            });
+            assert CapturedStderr.occurrences(printed, "IllegalStateException: private bug") == 1 : printed;
+            assert CapturedStderr.occurrences(printed, "AssertionError: private assertion") == 1 : printed;
         }
     }
 
@@ -169,7 +174,12 @@ class DefaultJsonTest {
         var invalid = List.of(cycle, Map.of(1, "private"), "\ud800", new Unannotated("private"));
         Router router = Router.of(Routes.of(post("/bad", req -> Response.ok(invalid.get(req.body(int.class))))));
         try (MokaServer server = MokaServer.start(CONFIG, router); HttpClient client = HttpClient.newHttpClient()) {
-            for (int i = 0; i < invalid.size(); i++) send(client, server, "/bad", Integer.toString(i), 500);
+            String printed = CapturedStderr.during(() -> {
+                for (int i = 0; i < invalid.size(); i++) send(client, server, "/bad", Integer.toString(i), 500);
+            });
+            assert CapturedStderr.occurrences(printed, "CodecException: JSON nesting too deep") == 1 : printed;
+            assert CapturedStderr.occurrences(printed, "CodecException: Cannot encode value") == 3 : printed;
+            assert !printed.contains("StackOverflowError") : printed;
         }
     }
 

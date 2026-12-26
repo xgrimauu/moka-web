@@ -50,7 +50,7 @@ Delete the generated `src/main/Main.java`, put [Main.java](examples/echo/src/mai
 var echo = Routes.post("/echo", req -> Response.ok(req.body(Message.class)));
 ```
 
-[EchoTest.java](examples/echo/src/test/echo/EchoTest.java) checks that malformed JSON returns `400` and inspects the record before the server encodes it:
+[EchoTest.java](examples/echo/src/test/echo/EchoTest.java) checks that malformed JSON returns `400`. `handle` runs the same encoding as the server, so its status is the one a client gets, and the response still holds the record to assert on:
 
 ```java
 var req = Request.post("/echo").withJsonBody("{\"text\":\"hello\"}");

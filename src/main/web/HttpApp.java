@@ -9,6 +9,9 @@ import java.util.stream.Collectors;
 
 public final class HttpApp {
 
+    record Encoded(Response response, byte[] jsonBytes) {
+    }
+
     private final ServerConfig config;
     private final Router router;
     private final Map<Route, Handler> compiledRouteHandlers;
@@ -51,24 +54,61 @@ public final class HttpApp {
     }
 
     public Response handle(Request request) {
+        return respond(request).response();
+    }
+
+    Encoded respond(Request request) {
         Objects.requireNonNull(request, "request must not be null");
         Request prepared = request.withCodec(config.jsonCodec());
+        Response response;
         try {
-            Response response = pipeline.handle(prepared);
-            return response != null ? response : Response.noContent();
+            response = pipeline.handle(prepared);
         } catch (Throwable error) {
-            return mapError(prepared, error);
+            response = mapError(prepared, error);
+        }
+        try {
+            return encode(response != null ? response : Response.noContent());
+        } catch (Throwable encodeFailure) {
+            return respondToError(prepared, encodeFailure);
         }
     }
 
-    Response mapError(Request request, Throwable error) {
+    Encoded respondToError(Request request, Throwable error) {
         try {
-            Response mapped = config.errorPolicy().map(request, error);
-            return mapped != null ? mapped : ErrorPolicy.defaults().map(request, error);
+            return encode(mapError(request, error));
+        } catch (Throwable encodeFailure) {
+            encodeFailure.printStackTrace();
+            return encode(Response.problem(500, "Internal Server Error", "Failed to serialize response"));
+        }
+    }
+
+    private Response mapError(Request request, Throwable error) {
+        Response mapped;
+        try {
+            Response custom = config.errorPolicy().map(request, error);
+            mapped = custom != null ? custom : ErrorPolicy.defaults().map(request, error);
         } catch (Throwable policyFailure) {
             error.addSuppressed(policyFailure);
-            return Response.problem(500, "Internal Server Error", "Internal server error");
+            mapped = Response.problem(500, "Internal Server Error", "Internal server error");
         }
+        if (mapped.status() >= 500) {
+            error.printStackTrace();
+        }
+        return mapped;
+    }
+
+    private Encoded encode(Response response) {
+        if (!(response instanceof Response.Json json)) {
+            return new Encoded(response, null);
+        }
+        if (json.body() instanceof Response.ErrorBody errorBody) {
+            return new Encoded(response, errorBody.toJsonBytes());
+        }
+        JsonCodec codec = config.jsonCodec();
+        if (codec == null) {
+            throw new IllegalStateException("ServerConfig has no JsonCodec configured");
+        }
+        return new Encoded(response, codec.write(json.body()));
     }
 
     private Response dispatch(Request request) throws Exception {

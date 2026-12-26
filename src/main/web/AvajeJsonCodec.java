@@ -34,7 +34,7 @@ final class AvajeJsonCodec implements JsonCodec {
         } catch (JsonException e) {
             throw new CodecException("Cannot encode value", e);
         } catch (StackOverflowError e) {
-            throw new CodecException("JSON nesting too deep", e);
+            throw new CodecException("JSON nesting too deep");
         }
     }
 

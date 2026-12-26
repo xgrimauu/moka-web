@@ -37,8 +37,6 @@ public final class MokaServer implements AutoCloseable {
     }
 
     private static final int READ_BUFFER_SIZE = 8192;
-    private static final byte[] SERIALIZATION_ERROR_JSON =
-            new Response.ErrorBody(500, "Internal Server Error", "Failed to serialize response").toJsonBytes();
 
     private final HttpApp app;
     private final HttpServer httpServer;
@@ -101,12 +99,10 @@ public final class MokaServer implements AutoCloseable {
         try {
             HttpMethod method = HttpMethod.parseOrNull(exchange.getRequestMethod());
             if (method == null) {
-                writeResponse(
-                        exchange,
-                        null,
-                        Response.problem(501, "Not Implemented", "Unsupported HTTP method: " + exchange.getRequestMethod()),
-                        false,
-                        false);
+                Response.ErrorBody notImplemented = new Response.ErrorBody(
+                        501, "Not Implemented", "Unsupported HTTP method: " + exchange.getRequestMethod());
+                sendHeadersAndBody(
+                        exchange, 501, Headers.EMPTY, Response.JSON_CONTENT_TYPE, notImplemented.toJsonBytes(), false);
                 return;
             }
 
@@ -114,22 +110,18 @@ public final class MokaServer implements AutoCloseable {
             String rawQuery = exchange.getRequestURI().getRawQuery();
             Headers requestHeaders = Headers.of(exchange.getRequestHeaders());
 
-            Request request;
+            HttpApp.Encoded encoded;
             try {
                 Map<String, List<String>> queryParams = Request.parseQuery(rawQuery);
                 byte[] bodyBytes = readBoundedBody(exchange, requestHeaders, app.config().maxBodyBytes());
-                request = Request.fromExchange(
-                        method, rawPath, queryParams, requestHeaders, bodyBytes, app.config().jsonCodec());
-            } catch (Throwable intakeError) {
+                encoded = app.respond(Request.fromExchange(
+                        method, rawPath, queryParams, requestHeaders, bodyBytes, app.config().jsonCodec()));
+            } catch (RuntimeException | Error intakeError) {
                 Request partialRequest = Request.fromExchange(
                         method, rawPath, Map.of(), requestHeaders, Request.EMPTY_BYTES, null);
-                Response errorResponse = app.mapError(partialRequest, intakeError);
-                writeResponse(exchange, partialRequest, errorResponse, method == HttpMethod.HEAD, false);
-                return;
+                encoded = app.respondToError(partialRequest, intakeError);
             }
-
-            Response response = app.handle(request);
-            writeResponse(exchange, request, response, method == HttpMethod.HEAD, true);
+            writeResponse(exchange, encoded, method == HttpMethod.HEAD);
         } catch (IOException ignored) {
             // Client disconnected before response finished.
         } finally {
@@ -137,19 +129,13 @@ public final class MokaServer implements AutoCloseable {
         }
     }
 
-    private void writeResponse(
-            HttpExchange exchange,
-            Request request,
-            Response response,
-            boolean headOnly,
-            boolean allowErrorMapping) throws IOException {
-        Response finalResponse = response != null ? response : Response.noContent();
-        int status = finalResponse.status();
-        Headers headers = finalResponse.headers();
+    private static void writeResponse(HttpExchange exchange, HttpApp.Encoded encoded, boolean headOnly)
+            throws IOException {
+        Response response = encoded.response();
         byte[] payloadBytes;
         String contentType;
 
-        switch (finalResponse) {
+        switch (response) {
             case Response.Empty empty -> {
                 payloadBytes = null;
                 contentType = null;
@@ -162,35 +148,13 @@ public final class MokaServer implements AutoCloseable {
                 payloadBytes = textResponse.body().getBytes(StandardCharsets.UTF_8);
                 contentType = textResponse.contentType();
             }
-            case Response.Json jsonResponse -> {
-                try {
-                    payloadBytes = encodeJsonBody(jsonResponse.body());
-                    contentType = Response.JSON_CONTENT_TYPE;
-                } catch (Throwable encodeError) {
-                    if (allowErrorMapping && request != null) {
-                        writeResponse(exchange, request, app.mapError(request, encodeError), headOnly, false);
-                        return;
-                    }
-                    status = 500;
-                    headers = Headers.EMPTY;
-                    payloadBytes = SERIALIZATION_ERROR_JSON;
-                    contentType = Response.JSON_CONTENT_TYPE;
-                }
+            case Response.Json json -> {
+                payloadBytes = encoded.jsonBytes();
+                contentType = Response.JSON_CONTENT_TYPE;
             }
         }
 
-        sendHeadersAndBody(exchange, status, headers, contentType, payloadBytes, headOnly);
-    }
-
-    private byte[] encodeJsonBody(Object body) {
-        if (body instanceof Response.ErrorBody errorBody) {
-            return errorBody.toJsonBytes();
-        }
-        JsonCodec codec = app.config().jsonCodec();
-        if (codec == null) {
-            throw new IllegalStateException("ServerConfig has no JsonCodec configured");
-        }
-        return codec.write(body);
+        sendHeadersAndBody(exchange, response.status(), response.headers(), contentType, payloadBytes, headOnly);
     }
 
     private static void sendHeadersAndBody(
