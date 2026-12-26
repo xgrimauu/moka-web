@@ -25,6 +25,9 @@ class HttpAppTest {
     record JobCreated(String jobId, String dealerId, String vehicleId) {
     }
 
+    record WithoutJsonAdapter(String value) {
+    }
+
     static final class InventoryController {
         Routes routes() {
             return Routes.of(
@@ -175,5 +178,25 @@ class HttpAppTest {
         assert app.handle(Request.get("/too-large")).status() == 413;
         assert app.handle(Request.get("/bad")).status() == 400;
         assert app.handle(Request.get("/boom")).status() == 500;
+    }
+
+    void testHandleAnswersTheServerStatusWhenTheCodecCannotWriteTheBody() {
+        List<String> written = List.of("a", "b");
+        Router router = Router.of(Routes.of(
+                get("/unwritable", request -> Response.ok(new WithoutJsonAdapter("x"))),
+                get("/written", request -> Response.ok(written))
+        ));
+        ErrorPolicy unavailable = (request, error) ->
+                Response.problem(503, "Service Unavailable", error.getClass().getSimpleName());
+
+        assert HttpApp.of(ServerConfig.defaults(), router).handle(Request.get("/unwritable")).status() == 500;
+        assert HttpApp.of(ServerConfig.defaults().withErrorPolicy(unavailable), router)
+                .handle(Request.get("/unwritable")).status() == 503;
+        assert HttpApp.of(ServerConfig.defaults().withJsonCodec(null), router)
+                .handle(Request.get("/written")).status() == 500;
+
+        Response success = HttpApp.of(ServerConfig.defaults(), router).handle(Request.get("/written"));
+        assert success.status() == 200;
+        assert success instanceof Response.Json json && json.body() == written;
     }
 }
