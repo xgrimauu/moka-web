@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -258,6 +259,66 @@ class MokaServerIntegrationTest {
                 }
             }
         }
+    }
+
+    void testHeadOnGetRouteSendsHeadersWithoutBodyAndKeepsConnection() throws Exception {
+        Router router = Router.of(Routes.of(
+                get("/page", request -> Response.text(200, "hello")
+                        .withHeader("X-Method", request.method().name()))
+                        .with((request, next) -> next.handle(request).withHeader("X-Route", "yes")),
+                get("/missing", request -> Response.okOrNotFound(Optional.empty())),
+                get("/empty", request -> Response.noContent())
+        ));
+
+        ServerConfig config = ServerConfig.defaults()
+                .withHost("127.0.0.1")
+                .withPort(0)
+                .withShutdownGrace(Duration.ofSeconds(1));
+
+        try (MokaServer server = MokaServer.start(config, router);
+             Socket socket = new Socket("127.0.0.1", server.port())) {
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            InputStream in = socket.getInputStream();
+
+            out.write("HEAD /page HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String headResponse = readHeaderBlock(in).toLowerCase(Locale.ROOT);
+            assert headResponse.startsWith("http/1.1 200");
+            assert headResponse.contains("\r\ncontent-length: 5\r\n");
+            assert headResponse.contains("\r\nx-method: head\r\n");
+            assert headResponse.contains("\r\nx-route: yes\r\n");
+            assert !headResponse.contains("transfer-encoding");
+
+            out.write("HEAD /missing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String emptyNotFound = readHeaderBlock(in).toLowerCase(Locale.ROOT);
+            assert emptyNotFound.startsWith("http/1.1 404");
+            assert emptyNotFound.contains("\r\ncontent-length: 0\r\n");
+
+            out.write("HEAD /empty HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String noContent = readHeaderBlock(in).toLowerCase(Locale.ROOT);
+            assert noContent.startsWith("http/1.1 204");
+            assert !noContent.contains("content-length");
+
+            out.write("GET /page HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String getResponse = new String(in.readAllBytes(), StandardCharsets.US_ASCII);
+            assert getResponse.startsWith("HTTP/1.1 200");
+            assert getResponse.endsWith("\r\n\r\nhello");
+        }
+    }
+
+    private static String readHeaderBlock(InputStream in) throws Exception {
+        StringBuilder header = new StringBuilder();
+        while (header.length() < 4 || !header.substring(header.length() - 4).equals("\r\n\r\n")) {
+            int next = in.read();
+            assert next >= 0;
+            header.append((char) next);
+        }
+        return header.toString();
     }
 
     void testFallbackSerializationFailureReturns500Status() throws Exception {

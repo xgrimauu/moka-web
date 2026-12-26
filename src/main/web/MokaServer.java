@@ -210,6 +210,9 @@ public final class MokaServer implements AutoCloseable {
             responseHeaders.set("Content-Type", defaultContentType);
         }
         if (payloadBytes == null || payloadBytes.length == 0) {
+            if (headOnly && status >= 200 && status != 204 && status != 304) {
+                responseHeaders.set("Content-Length", "0");
+            }
             exchange.sendResponseHeaders(status, -1);
             return;
         }
