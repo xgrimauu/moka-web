@@ -336,13 +336,40 @@ class MokaServerIntegrationTest {
                     client.sendAsync(sleepRequest(server), HttpResponse.BodyHandlers.ofString());
             assert handlerStarted.await(5, TimeUnit.SECONDS);
 
-            assert millisToStop(server) < 1500;
+            long stopMillis = millisToStop(server);
+            assert stopMillis >= 200 && stopMillis < 1500;
             try {
                 running.join();
                 assert false : "a request cut off by stop() must not get a response";
             } catch (CompletionException expected) {
                 assert expected.getCause() instanceof IOException;
             }
+        }
+    }
+
+    void testStopKeepsTheCallersInterrupt() throws Exception {
+        MokaServer idle = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 0, new CountDownLatch(1));
+        Thread.currentThread().interrupt();
+        idle.stop();
+        assert Thread.interrupted();
+
+        CountDownLatch handlerStarted = new CountDownLatch(1);
+        MokaServer busy = startSleepingServer(ServerConfig.DEFAULT_SHUTDOWN_GRACE, 3000, handlerStarted);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            client.sendAsync(sleepRequest(busy), HttpResponse.BodyHandlers.ofString());
+            assert handlerStarted.await(5, TimeUnit.SECONDS);
+            Thread stopper = Thread.currentThread();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException ignored) {
+                }
+                stopper.interrupt();
+            });
+
+            long stopMillis = millisToStop(busy);
+            assert Thread.interrupted();
+            assert stopMillis < 1500;
         }
     }
 

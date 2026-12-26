@@ -77,14 +77,19 @@ public final class MokaServer implements AutoCloseable {
             return;
         }
         requestExecutor.shutdown();
+        boolean callerInterrupted;
         try {
             requestExecutor.awaitTermination(
                     TimeUnit.NANOSECONDS.convert(app.config().shutdownGrace()), TimeUnit.NANOSECONDS);
+            callerInterrupted = Thread.interrupted();
         } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+            callerInterrupted = true;
         }
         httpServer.stop(0);
         requestExecutor.shutdownNow();
+        if (callerInterrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override
