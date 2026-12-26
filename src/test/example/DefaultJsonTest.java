@@ -5,7 +5,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedList;
@@ -55,7 +54,7 @@ class DefaultJsonTest {
     record Unannotated(String name) {}
 
     private static final ServerConfig CONFIG = ServerConfig.defaults()
-            .withHost("127.0.0.1").withPort(0).withShutdownGrace(Duration.ZERO);
+            .withHost("127.0.0.1").withPort(0);
 
     void testTypedJsonRoundTrip() throws Exception {
         Router router = Router.of(Routes.of(
