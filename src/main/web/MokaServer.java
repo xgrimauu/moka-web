@@ -10,13 +10,17 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import java.util.zip.GZIPOutputStream;
 
 public final class MokaServer implements AutoCloseable {
 
@@ -37,6 +41,7 @@ public final class MokaServer implements AutoCloseable {
     }
 
     private static final int READ_BUFFER_SIZE = 8192;
+    private static final Pattern ZERO_QUALITY = Pattern.compile("[qQ]=0(\\.0{0,3})?");
 
     private final HttpApp app;
     private final HttpServer httpServer;
@@ -129,32 +134,79 @@ public final class MokaServer implements AutoCloseable {
         }
     }
 
-    private static void writeResponse(HttpExchange exchange, HttpApp.Encoded encoded, boolean headOnly)
-            throws IOException {
+    private void writeResponse(HttpExchange exchange, HttpApp.Encoded encoded, boolean headOnly) throws IOException {
         Response response = encoded.response();
         byte[] payloadBytes;
         String contentType;
+        boolean textLike;
 
         switch (response) {
             case Response.Empty empty -> {
                 payloadBytes = null;
                 contentType = null;
+                textLike = false;
             }
             case Response.Bytes bytesResponse -> {
                 payloadBytes = bytesResponse.internalBytes();
                 contentType = bytesResponse.contentType();
+                textLike = isTextMediaType(contentType);
             }
             case Response.Text textResponse -> {
                 payloadBytes = textResponse.body().getBytes(StandardCharsets.UTF_8);
                 contentType = textResponse.contentType();
+                textLike = true;
             }
             case Response.Json json -> {
                 payloadBytes = encoded.jsonBytes();
                 contentType = Response.JSON_CONTENT_TYPE;
+                textLike = true;
             }
         }
 
-        sendHeadersAndBody(exchange, response.status(), response.headers(), contentType, payloadBytes, headOnly);
+        Headers headers = response.headers();
+        OptionalInt gzipMinBytes = app.config().gzipMinBytes();
+        if (textLike
+                && gzipMinBytes.isPresent()
+                && payloadBytes.length >= gzipMinBytes.getAsInt()
+                && !headers.contains("Content-Encoding")) {
+            headers = headers.add("Vary", "Accept-Encoding");
+            if (acceptsGzip(exchange.getRequestHeaders().getOrDefault("Accept-Encoding", List.of()))) {
+                payloadBytes = gzip(payloadBytes);
+                headers = headers.with("Content-Encoding", "gzip");
+            }
+        }
+
+        sendHeadersAndBody(exchange, response.status(), headers, contentType, payloadBytes, headOnly);
+    }
+
+    private static boolean isTextMediaType(String contentType) {
+        String mediaType = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return mediaType.startsWith("text/") || mediaType.equals("application/json") || mediaType.endsWith("+json");
+    }
+
+    private static boolean acceptsGzip(List<String> acceptEncodingValues) {
+        for (String headerValue : acceptEncodingValues) {
+            for (String coding : headerValue.split(",")) {
+                String[] nameAndParameters = coding.split(";");
+                if (nameAndParameters[0].trim().equalsIgnoreCase("gzip")) {
+                    for (int index = 1; index < nameAndParameters.length; index++) {
+                        if (ZERO_QUALITY.matcher(nameAndParameters[index].trim()).matches()) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static byte[] gzip(byte[] payloadBytes) throws IOException {
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream(payloadBytes.length / 4);
+        try (GZIPOutputStream gzipStream = new GZIPOutputStream(compressed)) {
+            gzipStream.write(payloadBytes);
+        }
+        return compressed.toByteArray();
     }
 
     private static void sendHeadersAndBody(

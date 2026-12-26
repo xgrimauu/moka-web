@@ -62,3 +62,5 @@ assert res instanceof Response.Json json && json.body().equals(new Main.Message(
 Use Moka 0.4.1 or newer. Moka 0.4.0 can drop avaje's generated adapter registration on an incremental build ([moka#10](https://github.com/xgrimauu/moka/issues/10)).
 
 Applications that plug in their own codec keep working through `ServerConfig.defaults(codec)` or `config.withJsonCodec(codec)`.
+
+Compression is off by default. `config.withGzip(1024)` makes the server gzip JSON and text response bodies of at least 1024 bytes when the request's `Accept-Encoding` allows gzip. `handle` still returns the uncompressed record.
