@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -80,19 +81,25 @@ public final class MokaServer implements AutoCloseable {
             return HttpServer.create(address, backlog);
         }
         InetAddress anyAddress = address.getAddress();
-        HttpServer httpServer = HttpServer.create();
         BindException lastRefusal = null;
         for (int attempt = 0; attempt < ANY_PORT_BIND_ATTEMPTS; attempt++) {
             try (Socket loopbackClaim = new Socket()) {
                 loopbackClaim.setReuseAddress(true);
-                loopbackClaim.bind(LOOPBACK_ANY_PORT);
-                httpServer.bind(new InetSocketAddress(anyAddress, loopbackClaim.getLocalPort()), backlog);
-                return httpServer;
-            } catch (BindException refusal) {
-                lastRefusal = refusal;
+                try {
+                    loopbackClaim.bind(LOOPBACK_ANY_PORT);
+                } catch (IOException noLoopback) {
+                    return HttpServer.create(address, backlog);
+                }
+                InetSocketAddress candidate = new InetSocketAddress(anyAddress, loopbackClaim.getLocalPort());
+                try (ServerSocket anyAddressProbe = new ServerSocket()) {
+                    anyAddressProbe.bind(candidate);
+                } catch (BindException refusal) {
+                    lastRefusal = refusal;
+                    continue;
+                }
+                return HttpServer.create(candidate, backlog);
             }
         }
-        httpServer.stop(0);
         throw new IOException("No port free on both " + anyAddress.getHostAddress() + " and 127.0.0.1 after "
                 + ANY_PORT_BIND_ATTEMPTS + " attempts", lastRefusal);
     }

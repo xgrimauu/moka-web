@@ -38,6 +38,7 @@ class MokaServerBindTest {
         for (int port = lastHandedOut + 1; port <= Math.min(lastHandedOut + HELD_LOOPBACK_PORTS, 65535); port++) {
             ServerSocket holder = new ServerSocket();
             held.add(holder);
+            holder.setReuseAddress(false);
             try {
                 holder.bind(new InetSocketAddress("127.0.0.1", port));
             } catch (BindException heldByAnotherProgram) {
