@@ -14,7 +14,7 @@ public final class CapturedStderr {
     private CapturedStderr() {
     }
 
-    public static String during(Action action) throws Exception {
+    public static synchronized String during(Action action) throws Exception {
         PrintStream original = System.err;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
         System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
