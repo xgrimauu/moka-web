@@ -7,7 +7,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.BindException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -41,6 +45,8 @@ public final class MokaServer implements AutoCloseable {
     }
 
     private static final int READ_BUFFER_SIZE = 8192;
+    private static final int ANY_PORT_BIND_ATTEMPTS = 10;
+    private static final InetSocketAddress LOOPBACK_ANY_PORT = new InetSocketAddress("127.0.0.1", 0);
     private static final Pattern ZERO_QUALITY = Pattern.compile("[qQ]=0(\\.0{0,3})?");
 
     private final HttpApp app;
@@ -61,14 +67,41 @@ public final class MokaServer implements AutoCloseable {
     public static MokaServer start(HttpApp app) throws IOException {
         Objects.requireNonNull(app, "app must not be null");
         ServerConfig config = app.config();
-        InetSocketAddress bindAddress = new InetSocketAddress(config.host(), config.port());
-        HttpServer httpServer = HttpServer.create(bindAddress, config.backlog());
+        HttpServer httpServer = bind(new InetSocketAddress(config.host(), config.port()), config.backlog());
         ExecutorService requestExecutor = Executors.newVirtualThreadPerTaskExecutor();
         MokaServer server = new MokaServer(app, httpServer, requestExecutor);
         httpServer.setExecutor(requestExecutor);
         httpServer.createContext("/", server::handleExchange);
         httpServer.start();
         return server;
+    }
+
+    private static HttpServer bind(InetSocketAddress address, int backlog) throws IOException {
+        if (address.getPort() != 0 || address.isUnresolved() || !address.getAddress().isAnyLocalAddress()) {
+            return HttpServer.create(address, backlog);
+        }
+        InetAddress anyAddress = address.getAddress();
+        BindException lastRefusal = null;
+        for (int attempt = 0; attempt < ANY_PORT_BIND_ATTEMPTS; attempt++) {
+            try (Socket loopbackClaim = new Socket()) {
+                loopbackClaim.setReuseAddress(true);
+                try {
+                    loopbackClaim.bind(LOOPBACK_ANY_PORT);
+                } catch (IOException noLoopback) {
+                    return HttpServer.create(address, backlog);
+                }
+                InetSocketAddress candidate = new InetSocketAddress(anyAddress, loopbackClaim.getLocalPort());
+                try (ServerSocket anyAddressProbe = new ServerSocket()) {
+                    anyAddressProbe.bind(candidate);
+                } catch (BindException refusal) {
+                    lastRefusal = refusal;
+                    continue;
+                }
+                return HttpServer.create(candidate, backlog);
+            }
+        }
+        throw new IOException("No port free on both " + anyAddress.getHostAddress() + " and 127.0.0.1 after "
+                + ANY_PORT_BIND_ATTEMPTS + " attempts", lastRefusal);
     }
 
     public int port() {
