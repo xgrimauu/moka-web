@@ -7,7 +7,7 @@
 With [Moka and JDK 25](https://github.com/xgrimauu/moka#quick-start), clone the release and run the example:
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/xgrimauu/moka-web.git
+git clone --branch v0.3.1 --depth 1 https://github.com/xgrimauu/moka-web.git
 cd moka-web
 moka test examples/echo
 moka run examples/echo
@@ -30,7 +30,7 @@ Create a new project and add moka-web. If you're already in an empty project dir
 ```sh
 moka new echo-api
 cd echo-api
-moka add github.com/xgrimauu/moka-web@v0.3.0
+moka add github.com/xgrimauu/moka-web@v0.3.1
 ```
 
 Replace the generated `src/main/Main.java` with [Main.java](examples/echo/src/main/Main.java). Its POST handler decodes the request into a `Message` record and returns it as JSON:
